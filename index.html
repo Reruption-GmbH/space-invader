@@ -1,0 +1,1520 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Banana Invaders - Affen aus dem All!</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            background: #0a0a2e;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+            font-family: 'Courier New', monospace;
+        }
+        #gameContainer {
+            position: relative;
+        }
+        canvas {
+            border: 2px solid #ffcc00;
+            border-radius: 8px;
+            box-shadow: 0 0 30px rgba(255, 204, 0, 0.3);
+        }
+        #startScreen, #gameOverScreen {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            background: rgba(10, 10, 46, 0.92);
+            color: #ffcc00;
+            z-index: 10;
+            border-radius: 8px;
+        }
+        #gameOverScreen { display: none; }
+        h1 {
+            font-size: 48px;
+            text-shadow: 0 0 20px #ffcc00;
+            margin-bottom: 10px;
+        }
+        .subtitle {
+            font-size: 18px;
+            color: #ff9900;
+            margin-bottom: 40px;
+        }
+        .controls {
+            color: #aaa;
+            font-size: 14px;
+            line-height: 2;
+            text-align: center;
+        }
+        .start-btn {
+            margin-top: 30px;
+            padding: 15px 40px;
+            font-size: 22px;
+            font-family: 'Courier New', monospace;
+            background: #ffcc00;
+            color: #0a0a2e;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: transform 0.1s;
+        }
+        .start-btn:hover { transform: scale(1.05); }
+        #finalScore { font-size: 36px; color: #ff4444; margin: 20px 0; }
+    </style>
+</head>
+<body>
+    <div id="gameContainer">
+        <canvas id="gameCanvas" width="800" height="600"></canvas>
+
+        <div id="startScreen">
+            <h1>BANANA INVADERS</h1>
+            <div class="subtitle">Affen aus dem All!</div>
+            <div style="font-size:64px; margin-bottom:20px;">🐒🍌🚀</div>
+            <div class="controls">
+                <strong>Steuerung:</strong><br>
+                ← → oder A/D = Bewegen<br>
+                LEERTASTE = Banane werfen<br>
+                P = Pause | M = Musik an/aus
+            </div>
+            <button class="start-btn" id="startBtn">SPIEL STARTEN</button>
+        </div>
+
+        <div id="gameOverScreen">
+            <h1 id="endTitle">GAME OVER</h1>
+            <div id="finalScore">0</div>
+            <div class="subtitle" id="endMessage">Die Affen haben gewonnen!</div>
+            <button class="start-btn" id="restartBtn">NOCHMAL SPIELEN</button>
+        </div>
+    </div>
+
+    <script>
+    // ============================================================
+    // SOUND ENGINE (Web Audio API - keine externen Dateien nötig)
+    // ============================================================
+    class SoundEngine {
+        constructor() {
+            this.ctx = null;
+            this.enabled = true;
+        }
+
+        init() {
+            this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+
+        // Banane werfen
+        shoot() {
+            if (!this.ctx || !this.enabled) return;
+            const o = this.ctx.createOscillator();
+            const g = this.ctx.createGain();
+            o.connect(g); g.connect(this.ctx.destination);
+            o.type = 'sine';
+            o.frequency.setValueAtTime(600, this.ctx.currentTime);
+            o.frequency.exponentialRampToValueAtTime(1200, this.ctx.currentTime + 0.1);
+            g.gain.setValueAtTime(0.15, this.ctx.currentTime);
+            g.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + 0.15);
+            o.start(); o.stop(this.ctx.currentTime + 0.15);
+        }
+
+        // Affe getroffen
+        hit() {
+            if (!this.ctx || !this.enabled) return;
+            const t = this.ctx.currentTime;
+            const o1 = this.ctx.createOscillator();
+            const o2 = this.ctx.createOscillator();
+            const g = this.ctx.createGain();
+            o1.connect(g); o2.connect(g); g.connect(this.ctx.destination);
+            o1.type = 'sawtooth';
+            o1.frequency.setValueAtTime(400, t);
+            o1.frequency.exponentialRampToValueAtTime(100, t + 0.3);
+            o2.type = 'square';
+            o2.frequency.setValueAtTime(200, t);
+            o2.frequency.exponentialRampToValueAtTime(50, t + 0.3);
+            g.gain.setValueAtTime(0.12, t);
+            g.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+            o1.start(t); o1.stop(t + 0.35);
+            o2.start(t); o2.stop(t + 0.35);
+        }
+
+        // Spieler getroffen
+        playerHit() {
+            if (!this.ctx || !this.enabled) return;
+            const t = this.ctx.currentTime;
+            const noise = this.ctx.createBufferSource();
+            const buf = this.ctx.createBuffer(1, this.ctx.sampleRate * 0.5, this.ctx.sampleRate);
+            const data = buf.getChannelData(0);
+            for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * 0.3;
+            noise.buffer = buf;
+            const g = this.ctx.createGain();
+            noise.connect(g); g.connect(this.ctx.destination);
+            g.gain.setValueAtTime(0.2, t);
+            g.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+            noise.start(t); noise.stop(t + 0.5);
+        }
+
+        // Level up
+        levelUp() {
+            if (!this.ctx || !this.enabled) return;
+            const t = this.ctx.currentTime;
+            [523, 659, 784, 1047].forEach((freq, i) => {
+                const o = this.ctx.createOscillator();
+                const g = this.ctx.createGain();
+                o.connect(g); g.connect(this.ctx.destination);
+                o.type = 'sine';
+                o.frequency.value = freq;
+                g.gain.setValueAtTime(0.12, t + i * 0.12);
+                g.gain.exponentialRampToValueAtTime(0.001, t + i * 0.12 + 0.2);
+                o.start(t + i * 0.12); o.stop(t + i * 0.12 + 0.2);
+            });
+        }
+
+        // Affen-Bewegung tick
+        moveTick(pitch) {
+            if (!this.ctx || !this.enabled) return;
+            const o = this.ctx.createOscillator();
+            const g = this.ctx.createGain();
+            o.connect(g); g.connect(this.ctx.destination);
+            o.type = 'square';
+            o.frequency.value = 80 + pitch * 20;
+            g.gain.setValueAtTime(0.06, this.ctx.currentTime);
+            g.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + 0.06);
+            o.start(); o.stop(this.ctx.currentTime + 0.06);
+        }
+
+        // Game over jingle
+        gameOver() {
+            if (!this.ctx || !this.enabled) return;
+            const t = this.ctx.currentTime;
+            [400, 350, 300, 200].forEach((freq, i) => {
+                const o = this.ctx.createOscillator();
+                const g = this.ctx.createGain();
+                o.connect(g); g.connect(this.ctx.destination);
+                o.type = 'sawtooth';
+                o.frequency.value = freq;
+                g.gain.setValueAtTime(0.12, t + i * 0.2);
+                g.gain.exponentialRampToValueAtTime(0.001, t + i * 0.2 + 0.3);
+                o.start(t + i * 0.2); o.stop(t + i * 0.2 + 0.3);
+            });
+        }
+
+        // Power-Up einsammeln: aufsteigender Arp
+        powerUp() {
+            if (!this.ctx || !this.enabled) return;
+            const t = this.ctx.currentTime;
+            [440, 554, 659, 880].forEach((freq, i) => {
+                const o = this.ctx.createOscillator();
+                const g = this.ctx.createGain();
+                o.connect(g); g.connect(this.ctx.destination);
+                o.type = 'sine';
+                o.frequency.value = freq;
+                g.gain.setValueAtTime(0.12, t + i * 0.07);
+                g.gain.exponentialRampToValueAtTime(0.001, t + i * 0.07 + 0.15);
+                o.start(t + i * 0.07); o.stop(t + i * 0.07 + 0.15);
+            });
+        }
+
+        // Schild-Block: metallischer Klang
+        shieldBlock() {
+            if (!this.ctx || !this.enabled) return;
+            const t = this.ctx.currentTime;
+            const o = this.ctx.createOscillator();
+            const g = this.ctx.createGain();
+            const filter = this.ctx.createBiquadFilter();
+            o.type = 'square';
+            o.frequency.setValueAtTime(2000, t);
+            o.frequency.exponentialRampToValueAtTime(800, t + 0.15);
+            filter.type = 'bandpass';
+            filter.frequency.value = 3000;
+            filter.Q.value = 10;
+            o.connect(filter); filter.connect(g); g.connect(this.ctx.destination);
+            g.gain.setValueAtTime(0.15, t);
+            g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+            o.start(t); o.stop(t + 0.3);
+        }
+
+        // Laser-Sound: anhaltendes Synth-Summen
+        laserLoop() {
+            if (!this.ctx || !this.enabled) return;
+            if (this._laserOsc) return; // already playing
+            const o = this.ctx.createOscillator();
+            const o2 = this.ctx.createOscillator();
+            const g = this.ctx.createGain();
+            o.type = 'sawtooth';
+            o.frequency.value = 120;
+            o2.type = 'square';
+            o2.frequency.value = 121.5;
+            o.connect(g); o2.connect(g); g.connect(this.ctx.destination);
+            g.gain.value = 0.07;
+            o.start(); o2.start();
+            this._laserOsc = o;
+            this._laserOsc2 = o2;
+            this._laserGain = g;
+        }
+
+        laserStop() {
+            if (this._laserOsc) {
+                this._laserGain.gain.linearRampToValueAtTime(0.001, this.ctx.currentTime + 0.05);
+                this._laserOsc.stop(this.ctx.currentTime + 0.06);
+                this._laserOsc2.stop(this.ctx.currentTime + 0.06);
+                this._laserOsc = null;
+                this._laserOsc2 = null;
+                this._laserGain = null;
+            }
+        }
+
+        // Combo-Sound: höherer Ton je höher der Combo
+        combo(multiplier) {
+            if (!this.ctx || !this.enabled) return;
+            const t = this.ctx.currentTime;
+            const freq = 400 + Math.min(multiplier, 10) * 80;
+            const o = this.ctx.createOscillator();
+            const g = this.ctx.createGain();
+            o.connect(g); g.connect(this.ctx.destination);
+            o.type = 'sine';
+            o.frequency.setValueAtTime(freq, t);
+            o.frequency.exponentialRampToValueAtTime(freq * 1.5, t + 0.1);
+            g.gain.setValueAtTime(0.1, t);
+            g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+            o.start(t); o.stop(t + 0.15);
+        }
+
+        // ============================================================
+        // 80s SYNTHWAVE BACKGROUND MUSIC
+        // ============================================================
+        startMusic() {
+            if (!this.ctx || this.musicPlaying) return;
+            this.musicPlaying = true;
+            this.musicGain = this.ctx.createGain();
+            this.musicGain.gain.value = 0.10;
+            this.musicGain.connect(this.ctx.destination);
+
+            const bpm = 120;
+            const beat = 60 / bpm;
+            const bar = beat * 4;
+
+            const chords = [
+                [220, 261.63, 329.63],
+                [174.61, 220, 261.63],
+                [261.63, 329.63, 392],
+                [196, 246.94, 293.66],
+            ];
+
+            const loopLen = bar * 4;
+
+            const scheduleLoop = (startTime) => {
+                // PAD SYNTH
+                chords.forEach((chord, ci) => {
+                    const chordStart = startTime + ci * bar;
+                    chord.forEach(freq => {
+                        [-6, 0, 6].forEach(detune => {
+                            const osc = this.ctx.createOscillator();
+                            const g = this.ctx.createGain();
+                            const filter = this.ctx.createBiquadFilter();
+                            osc.type = 'sawtooth';
+                            osc.frequency.value = freq;
+                            osc.detune.value = detune;
+                            filter.type = 'lowpass';
+                            filter.frequency.value = 800;
+                            filter.Q.value = 2;
+                            filter.frequency.setValueAtTime(600, chordStart);
+                            filter.frequency.linearRampToValueAtTime(1200, chordStart + bar * 0.6);
+                            filter.frequency.linearRampToValueAtTime(600, chordStart + bar);
+                            osc.connect(filter);
+                            filter.connect(g);
+                            g.connect(this.musicGain);
+                            g.gain.setValueAtTime(0, chordStart);
+                            g.gain.linearRampToValueAtTime(0.04, chordStart + 0.1);
+                            g.gain.setValueAtTime(0.04, chordStart + bar - 0.1);
+                            g.gain.linearRampToValueAtTime(0, chordStart + bar);
+                            osc.start(chordStart);
+                            osc.stop(chordStart + bar);
+                        });
+                    });
+                });
+
+                // BASS LINE
+                const bassNotes = [110, 87.31, 130.81, 98];
+                bassNotes.forEach((freq, ci) => {
+                    for (let b = 0; b < 4; b++) {
+                        const noteTime = startTime + ci * bar + b * beat;
+                        const osc = this.ctx.createOscillator();
+                        const g = this.ctx.createGain();
+                        const filter = this.ctx.createBiquadFilter();
+                        osc.type = 'square';
+                        osc.frequency.value = freq;
+                        filter.type = 'lowpass';
+                        filter.frequency.value = 400;
+                        osc.connect(filter);
+                        filter.connect(g);
+                        g.connect(this.musicGain);
+                        g.gain.setValueAtTime(0.12, noteTime);
+                        g.gain.exponentialRampToValueAtTime(0.04, noteTime + beat * 0.3);
+                        g.gain.exponentialRampToValueAtTime(0.001, noteTime + beat * 0.9);
+                        osc.start(noteTime);
+                        osc.stop(noteTime + beat);
+                    }
+                });
+
+                // ARPEGGIO
+                const arpPatterns = [
+                    [220, 261.63, 329.63, 440, 329.63, 261.63, 440, 329.63],
+                    [174.61, 220, 261.63, 349.23, 261.63, 220, 349.23, 261.63],
+                    [261.63, 329.63, 392, 523.25, 392, 329.63, 523.25, 392],
+                    [196, 246.94, 293.66, 392, 293.66, 246.94, 392, 293.66],
+                ];
+                arpPatterns.forEach((arp, ci) => {
+                    arp.forEach((freq, ni) => {
+                        const noteTime = startTime + ci * bar + ni * (beat / 2);
+                        const osc = this.ctx.createOscillator();
+                        const g = this.ctx.createGain();
+                        const filter = this.ctx.createBiquadFilter();
+                        osc.type = 'sawtooth';
+                        osc.frequency.value = freq * 2;
+                        filter.type = 'lowpass';
+                        filter.frequency.value = 2000;
+                        filter.Q.value = 5;
+                        osc.connect(filter);
+                        filter.connect(g);
+                        g.connect(this.musicGain);
+                        const dur = beat * 0.4;
+                        g.gain.setValueAtTime(0.05, noteTime);
+                        g.gain.exponentialRampToValueAtTime(0.001, noteTime + dur);
+                        osc.start(noteTime);
+                        osc.stop(noteTime + dur);
+                    });
+                });
+
+                // KICK DRUM
+                for (let i = 0; i < 16; i++) {
+                    const t = startTime + i * beat;
+                    const osc = this.ctx.createOscillator();
+                    const g = this.ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(150, t);
+                    osc.frequency.exponentialRampToValueAtTime(40, t + 0.12);
+                    osc.connect(g);
+                    g.connect(this.musicGain);
+                    g.gain.setValueAtTime(0.18, t);
+                    g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+                    osc.start(t);
+                    osc.stop(t + 0.15);
+                }
+
+                // HI-HAT
+                for (let i = 0; i < 32; i++) {
+                    const t = startTime + i * (beat / 2);
+                    const noise = this.ctx.createBufferSource();
+                    const buf = this.ctx.createBuffer(1, this.ctx.sampleRate * 0.05, this.ctx.sampleRate);
+                    const data = buf.getChannelData(0);
+                    for (let s = 0; s < data.length; s++) data[s] = Math.random() * 2 - 1;
+                    noise.buffer = buf;
+                    const hp = this.ctx.createBiquadFilter();
+                    hp.type = 'highpass';
+                    hp.frequency.value = 8000;
+                    const g = this.ctx.createGain();
+                    noise.connect(hp);
+                    hp.connect(g);
+                    g.connect(this.musicGain);
+                    const vol = i % 2 === 0 ? 0.06 : 0.03;
+                    g.gain.setValueAtTime(vol, t);
+                    g.gain.exponentialRampToValueAtTime(0.001, t + 0.04);
+                    noise.start(t);
+                    noise.stop(t + 0.05);
+                }
+
+                // SNARE
+                for (let i = 0; i < 4; i++) {
+                    [1, 3].forEach(b => {
+                        const t = startTime + i * bar + b * beat;
+                        const noise = this.ctx.createBufferSource();
+                        const buf = this.ctx.createBuffer(1, this.ctx.sampleRate * 0.12, this.ctx.sampleRate);
+                        const data = buf.getChannelData(0);
+                        for (let s = 0; s < data.length; s++) data[s] = Math.random() * 2 - 1;
+                        noise.buffer = buf;
+                        const bp = this.ctx.createBiquadFilter();
+                        bp.type = 'bandpass';
+                        bp.frequency.value = 3000;
+                        const gn = this.ctx.createGain();
+                        noise.connect(bp);
+                        bp.connect(gn);
+                        gn.connect(this.musicGain);
+                        gn.gain.setValueAtTime(0.08, t);
+                        gn.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+                        noise.start(t);
+                        noise.stop(t + 0.12);
+                        const osc = this.ctx.createOscillator();
+                        const go = this.ctx.createGain();
+                        osc.type = 'triangle';
+                        osc.frequency.setValueAtTime(200, t);
+                        osc.frequency.exponentialRampToValueAtTime(100, t + 0.05);
+                        osc.connect(go);
+                        go.connect(this.musicGain);
+                        go.gain.setValueAtTime(0.08, t);
+                        go.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
+                        osc.start(t);
+                        osc.stop(t + 0.08);
+                    });
+                }
+            };
+
+            let nextLoop = this.ctx.currentTime + 0.1;
+            const scheduleAhead = () => {
+                if (!this.musicPlaying) return;
+                while (nextLoop < this.ctx.currentTime + 4) {
+                    scheduleLoop(nextLoop);
+                    nextLoop += loopLen;
+                }
+                this.musicTimer = setTimeout(scheduleAhead, 1000);
+            };
+            scheduleAhead();
+        }
+
+        stopMusic() {
+            this.musicPlaying = false;
+            if (this.musicTimer) clearTimeout(this.musicTimer);
+            if (this.musicGain) {
+                this.musicGain.gain.linearRampToValueAtTime(0, this.ctx.currentTime + 0.5);
+            }
+        }
+
+        setMusicVolume(vol) {
+            if (this.musicGain) this.musicGain.gain.value = vol;
+        }
+    }
+
+    // ============================================================
+    // GAME
+    // ============================================================
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const sound = new SoundEngine();
+
+    const W = canvas.width, H = canvas.height;
+
+    // Game state
+    let player, bananas, monkeys, coconuts, particles, stars;
+    let powerUps, floatingTexts;
+    let score, lives, level, gameRunning, paused;
+    let monkeyDir, monkeySpeed, monkeyMoveTimer, monkeyStepInterval;
+    let monkeyTickIndex;
+    let keys = {};
+    let shootCooldown = 0;
+
+    // Invincibility
+    let invincibleTimer = 0;
+
+    // Screen shake
+    let shakeTimer = 0;
+    let shakeIntensity = 0;
+
+    // Combo system
+    let comboCount = 0;
+    let comboTimer = 0;
+    const COMBO_WINDOW = 1.5; // seconds
+
+    // Active power-up
+    let activePowerUp = null; // { type, timer, duration }
+    let shieldActive = false;
+
+    // Level transition
+    let levelTransition = 0; // countdown timer
+    let nextLevel = 0;
+
+    // Laser state
+    let laserActive = false;
+    let laserCooldown = 0;
+
+    // Power-up definitions
+    const POWER_UP_TYPES = [
+        { type: 'spread',      name: 'SPREAD SHOT',  color: '#FF8C00', duration: 8,   symbol: '✦' },
+        { type: 'rapidfire',   name: 'SCHNELLFEUER', color: '#FFD700', duration: 8,   symbol: '⚡' },
+        { type: 'shield',      name: 'SCHILD',       color: '#00FFFF', duration: 999, symbol: '◈' },
+        { type: 'laser',       name: 'LASER',        color: '#FF2222', duration: 6,   symbol: '║' },
+        { type: 'bigbanana',   name: 'RIESENBANANE', color: '#FFD700', duration: 5,   symbol: '★' },
+    ];
+
+    // Stars background
+    function createStars() {
+        stars = [];
+        for (let i = 0; i < 120; i++) {
+            stars.push({
+                x: Math.random() * W,
+                y: Math.random() * H,
+                size: Math.random() * 2 + 0.5,
+                speed: Math.random() * 0.5 + 0.1,
+                twinkle: Math.random() * Math.PI * 2
+            });
+        }
+    }
+
+    function initGame() {
+        player = { x: W / 2, y: H - 50, width: 50, height: 30, speed: 5 };
+        bananas = [];
+        coconuts = [];
+        particles = [];
+        powerUps = [];
+        floatingTexts = [];
+        score = 0;
+        lives = 3;
+        level = 1;
+        gameRunning = true;
+        paused = false;
+        monkeyTickIndex = 0;
+        invincibleTimer = 0;
+        shakeTimer = 0;
+        shakeIntensity = 0;
+        comboCount = 0;
+        comboTimer = 0;
+        activePowerUp = null;
+        shieldActive = false;
+        levelTransition = 0;
+        nextLevel = 0;
+        laserActive = false;
+        laserCooldown = 0;
+        createStars();
+        spawnMonkeys();
+    }
+
+    function spawnMonkeys() {
+        monkeys = [];
+        const rows = Math.min(3 + Math.floor(level / 2), 6);
+        const cols = Math.min(6 + Math.floor(level / 3), 10);
+        const spacing = 60;
+        const startX = (W - cols * spacing) / 2 + 20;
+
+        for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+                monkeys.push({
+                    x: startX + c * spacing,
+                    y: 50 + r * 50,
+                    width: 36,
+                    height: 36,
+                    alive: true,
+                    frame: 0,
+                    type: r < 1 ? 2 : r < 3 ? 1 : 0
+                });
+            }
+        }
+        monkeyDir = 1;
+        monkeySpeed = 10 + level * 2;
+        // Smoother difficulty: first 3 levels slower
+        const baseInterval = level <= 3 ? 0.7 - level * 0.03 : 0.6 - level * 0.04;
+        monkeyStepInterval = Math.max(0.15, baseInterval);
+        monkeyMoveTimer = 0;
+    }
+
+    function spawnFloatingText(x, y, text, color) {
+        floatingTexts.push({ x, y, text, color: color || '#FFD700', life: 1.0, vy: -2 });
+    }
+
+    function spawnPowerUpDrop(x, y) {
+        if (Math.random() > 0.20) return; // 20% chance
+        const def = POWER_UP_TYPES[Math.floor(Math.random() * POWER_UP_TYPES.length)];
+        powerUps.push({
+            x, y,
+            speed: 1.5,
+            type: def.type,
+            name: def.name,
+            color: def.color,
+            symbol: def.symbol,
+            duration: def.duration,
+            rotation: 0,
+            glow: 0
+        });
+    }
+
+    function activateShield() {
+        shieldActive = true;
+        // Shield doesn't use timer-based active power-up slot
+    }
+
+    function activatePower(def) {
+        if (def.type === 'shield') {
+            activateShield();
+            return;
+        }
+        // Stop laser sound if switching away from laser
+        if (activePowerUp && activePowerUp.type === 'laser') {
+            sound.laserStop();
+            laserActive = false;
+        }
+        activePowerUp = {
+            type: def.type,
+            name: def.name,
+            color: def.color,
+            timer: def.duration,
+            duration: def.duration
+        };
+        if (def.type === 'laser') {
+            laserActive = true;
+            laserCooldown = 0;
+        }
+    }
+
+    // Drawing functions
+    function drawStars() {
+        stars.forEach(s => {
+            s.y += s.speed;
+            s.twinkle += 0.03;
+            if (s.y > H) { s.y = 0; s.x = Math.random() * W; }
+            const alpha = 0.4 + Math.sin(s.twinkle) * 0.3;
+            ctx.fillStyle = `rgba(255,255,220,${alpha})`;
+            ctx.beginPath();
+            ctx.arc(s.x, s.y, s.size, 0, Math.PI * 2);
+            ctx.fill();
+        });
+    }
+
+    function drawPlayer() {
+        // Invincibility blink: skip drawing every other 100ms
+        if (invincibleTimer > 0 && Math.floor(invincibleTimer * 10) % 2 === 0) return;
+
+        const px = player.x, py = player.y;
+        const t = Date.now() / 1000;
+
+        // Engine glow
+        const glowGrad = ctx.createRadialGradient(px, py + 16, 2, px, py + 16, 25);
+        glowGrad.addColorStop(0, 'rgba(0, 180, 255, 0.4)');
+        glowGrad.addColorStop(0.5, 'rgba(0, 100, 255, 0.1)');
+        glowGrad.addColorStop(1, 'rgba(0, 50, 255, 0)');
+        ctx.fillStyle = glowGrad;
+        ctx.fillRect(px - 30, py + 5, 60, 30);
+
+        // Thruster flames
+        const flames = [
+            { x: px, len: 18 + Math.random() * 10, w: 5 },
+            { x: px - 12, len: 10 + Math.random() * 7, w: 3 },
+            { x: px + 12, len: 10 + Math.random() * 7, w: 3 },
+        ];
+        flames.forEach(f => {
+            const flameGrad = ctx.createLinearGradient(f.x, py + 10, f.x, py + 10 + f.len);
+            flameGrad.addColorStop(0, '#aaddff');
+            flameGrad.addColorStop(0.2, '#44aaff');
+            flameGrad.addColorStop(0.5, '#2266ff');
+            flameGrad.addColorStop(1, 'rgba(20,40,200,0)');
+            ctx.fillStyle = flameGrad;
+            ctx.beginPath();
+            ctx.moveTo(f.x - f.w, py + 10);
+            ctx.quadraticCurveTo(f.x - f.w * 0.5, py + 10 + f.len * 0.7, f.x, py + 10 + f.len);
+            ctx.quadraticCurveTo(f.x + f.w * 0.5, py + 10 + f.len * 0.7, f.x + f.w, py + 10);
+            ctx.fill();
+        });
+
+        // Wings
+        const wingGrad = ctx.createLinearGradient(px - 32, py, px + 32, py);
+        wingGrad.addColorStop(0, '#334455');
+        wingGrad.addColorStop(0.3, '#5577aa');
+        wingGrad.addColorStop(0.5, '#6688bb');
+        wingGrad.addColorStop(0.7, '#5577aa');
+        wingGrad.addColorStop(1, '#334455');
+        ctx.fillStyle = wingGrad;
+        ctx.beginPath();
+        ctx.moveTo(px - 8, py + 2);
+        ctx.lineTo(px - 30, py + 14);
+        ctx.lineTo(px - 32, py + 10);
+        ctx.lineTo(px - 18, py - 2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(px + 8, py + 2);
+        ctx.lineTo(px + 30, py + 14);
+        ctx.lineTo(px + 32, py + 10);
+        ctx.lineTo(px + 18, py - 2);
+        ctx.closePath();
+        ctx.fill();
+
+        // Wing tips
+        ctx.fillStyle = `rgba(255, 50, 50, ${0.6 + Math.sin(t * 4) * 0.4})`;
+        ctx.beginPath();
+        ctx.arc(px - 31, py + 12, 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = `rgba(50, 255, 50, ${0.6 + Math.sin(t * 4 + 1) * 0.4})`;
+        ctx.beginPath();
+        ctx.arc(px + 31, py + 12, 2, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Wing engine pods
+        ctx.fillStyle = '#445566';
+        ctx.beginPath();
+        ctx.ellipse(px - 12, py + 8, 4, 7, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(px + 12, py + 8, 4, 7, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#44aaff';
+        ctx.beginPath();
+        ctx.ellipse(px - 12, py + 12, 2.5, 1.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(px + 12, py + 12, 2.5, 1.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Fuselage
+        const bodyGrad = ctx.createLinearGradient(px - 10, py, px + 10, py);
+        bodyGrad.addColorStop(0, '#556677');
+        bodyGrad.addColorStop(0.3, '#8899aa');
+        bodyGrad.addColorStop(0.5, '#99aabb');
+        bodyGrad.addColorStop(0.7, '#8899aa');
+        bodyGrad.addColorStop(1, '#556677');
+        ctx.fillStyle = bodyGrad;
+        ctx.beginPath();
+        ctx.moveTo(px, py - 22);
+        ctx.quadraticCurveTo(px + 6, py - 18, px + 9, py - 6);
+        ctx.lineTo(px + 8, py + 10);
+        ctx.lineTo(px - 8, py + 10);
+        ctx.lineTo(px - 9, py - 6);
+        ctx.quadraticCurveTo(px - 6, py - 18, px, py - 22);
+        ctx.fill();
+
+        // Hull lines
+        ctx.strokeStyle = 'rgba(200, 220, 240, 0.2)';
+        ctx.lineWidth = 0.5;
+        ctx.beginPath();
+        ctx.moveTo(px - 6, py - 8);
+        ctx.lineTo(px + 6, py - 8);
+        ctx.moveTo(px - 7, py);
+        ctx.lineTo(px + 7, py);
+        ctx.moveTo(px - 7, py + 6);
+        ctx.lineTo(px + 7, py + 6);
+        ctx.stroke();
+
+        // Nose cone
+        const noseGrad = ctx.createLinearGradient(px, py - 26, px, py - 18);
+        noseGrad.addColorStop(0, '#aabbcc');
+        noseGrad.addColorStop(1, '#778899');
+        ctx.fillStyle = noseGrad;
+        ctx.beginPath();
+        ctx.moveTo(px, py - 26);
+        ctx.quadraticCurveTo(px + 4, py - 22, px + 5, py - 18);
+        ctx.lineTo(px - 5, py - 18);
+        ctx.quadraticCurveTo(px - 4, py - 22, px, py - 26);
+        ctx.fill();
+
+        // Cockpit
+        const cockpitGrad = ctx.createRadialGradient(px, py - 10, 1, px, py - 10, 7);
+        cockpitGrad.addColorStop(0, `rgba(100, 220, 255, ${0.8 + Math.sin(t * 2) * 0.15})`);
+        cockpitGrad.addColorStop(0.6, 'rgba(30, 120, 200, 0.8)');
+        cockpitGrad.addColorStop(1, 'rgba(20, 60, 120, 0.6)');
+        ctx.fillStyle = cockpitGrad;
+        ctx.beginPath();
+        ctx.ellipse(px, py - 10, 5, 6, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Cockpit reflection
+        ctx.fillStyle = 'rgba(180, 230, 255, 0.4)';
+        ctx.beginPath();
+        ctx.ellipse(px - 1.5, py - 12, 2, 3, -0.3, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Antenna
+        ctx.strokeStyle = '#aabbcc';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(px, py - 26);
+        ctx.lineTo(px, py - 32);
+        ctx.stroke();
+        ctx.fillStyle = `rgba(255, 100, 100, ${0.5 + Math.sin(t * 6) * 0.5})`;
+        ctx.beginPath();
+        ctx.arc(px, py - 32, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Shield visual (power-up shield)
+        if (shieldActive) {
+            ctx.strokeStyle = `rgba(0, 255, 255, ${0.4 + Math.sin(t * 5) * 0.3})`;
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.ellipse(px, py - 5, 30, 24, 0, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.strokeStyle = `rgba(0, 255, 255, ${0.15 + Math.sin(t * 7) * 0.1})`;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.ellipse(px, py - 5, 34, 28, 0, 0, Math.PI * 2);
+            ctx.stroke();
+        } else {
+            // Normal shield shimmer
+            ctx.strokeStyle = `rgba(100, 200, 255, ${0.08 + Math.sin(t * 3) * 0.05})`;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.ellipse(px, py - 5, 28, 22, 0, 0, Math.PI * 2);
+            ctx.stroke();
+        }
+    }
+
+    function drawMonkey(m) {
+        if (!m.alive) return;
+        const x = m.x, y = m.y;
+        const bounce = Math.sin(Date.now() / 200 + m.x) * 2;
+
+        const colors = ['#8B4513', '#A0522D', '#6B3410'];
+        ctx.fillStyle = colors[m.type];
+        ctx.beginPath();
+        ctx.ellipse(x, y + bounce, 14, 16, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#DEB887';
+        ctx.beginPath();
+        ctx.ellipse(x, y - 2 + bounce, 10, 10, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#000';
+        ctx.beginPath();
+        ctx.arc(x - 4, y - 4 + bounce, 2.5, 0, Math.PI * 2);
+        ctx.arc(x + 4, y - 4 + bounce, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(x - 4.5, y - 4.8 + bounce, 1, 0, Math.PI * 2);
+        ctx.arc(x + 3.5, y - 4.8 + bounce, 1, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(x, y + 2 + bounce, 4, 0.1 * Math.PI, 0.9 * Math.PI);
+        ctx.stroke();
+
+        ctx.fillStyle = colors[m.type];
+        ctx.beginPath();
+        ctx.arc(x - 13, y - 3 + bounce, 5, 0, Math.PI * 2);
+        ctx.arc(x + 13, y - 3 + bounce, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#DEB887';
+        ctx.beginPath();
+        ctx.arc(x - 13, y - 3 + bounce, 3, 0, Math.PI * 2);
+        ctx.arc(x + 13, y - 3 + bounce, 3, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = colors[m.type];
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(x - 12, y + 4 + bounce);
+        ctx.lineTo(x - 20, y + 12 + bounce + Math.sin(Date.now()/200) * 4);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(x + 12, y + 4 + bounce);
+        ctx.lineTo(x + 20, y + 12 + bounce + Math.cos(Date.now()/200) * 4);
+        ctx.stroke();
+
+        const points = [10, 20, 40];
+        ctx.fillStyle = `rgba(255,255,0,0.5)`;
+        ctx.font = '8px Courier New';
+        ctx.textAlign = 'center';
+        ctx.fillText(points[m.type], x, y + 24 + bounce);
+    }
+
+    function drawBanana(b) {
+        const x = b.x, y = b.y;
+        b.rotation = (b.rotation || 0) + 0.15;
+        const scale = b.big ? 2 : 1;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(b.rotation);
+        ctx.scale(scale, scale);
+        ctx.fillStyle = b.big ? '#FFD700' : '#FFD700';
+        // Glow for big banana
+        if (b.big) {
+            ctx.shadowColor = '#FFD700';
+            ctx.shadowBlur = 12;
+        }
+        ctx.beginPath();
+        ctx.moveTo(-3, -10);
+        ctx.quadraticCurveTo(-10, 0, -3, 10);
+        ctx.quadraticCurveTo(3, 5, 3, -5);
+        ctx.quadraticCurveTo(3, -8, -3, -10);
+        ctx.fill();
+        ctx.fillStyle = '#8B6914';
+        ctx.beginPath();
+        ctx.arc(-2, -10, 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.restore();
+    }
+
+    function drawCoconut(c) {
+        const x = c.x, y = c.y;
+        c.rotation = (c.rotation || 0) + 0.1;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(c.rotation);
+        ctx.fillStyle = '#654321';
+        ctx.beginPath();
+        ctx.arc(0, 0, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#4a2a0a';
+        ctx.beginPath();
+        ctx.arc(-2, -1, 1.5, 0, Math.PI * 2);
+        ctx.arc(2, -1, 1.5, 0, Math.PI * 2);
+        ctx.arc(0, 2, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+    }
+
+    function drawPowerUp(p) {
+        p.rotation += 0.05;
+        p.glow += 0.08;
+        ctx.save();
+        ctx.translate(p.x, p.y);
+
+        // Outer glow
+        const glowAlpha = 0.3 + Math.sin(p.glow) * 0.2;
+        ctx.shadowColor = p.color;
+        ctx.shadowBlur = 15;
+
+        // Rotating circle
+        ctx.rotate(p.rotation);
+        ctx.fillStyle = p.color;
+        ctx.globalAlpha = glowAlpha + 0.3;
+        ctx.beginPath();
+        ctx.arc(0, 0, 14, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Inner circle
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = '#111';
+        ctx.beginPath();
+        ctx.arc(0, 0, 10, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Symbol
+        ctx.fillStyle = p.color;
+        ctx.font = 'bold 14px Courier New';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(p.symbol, 0, 1);
+
+        ctx.shadowBlur = 0;
+        ctx.globalAlpha = 1;
+        ctx.restore();
+    }
+
+    function drawLaser() {
+        if (!laserActive || !keys['Space'] || laserCooldown > 0) return;
+        const px = player.x;
+        const py = player.y - 26;
+
+        // Main beam
+        const grad = ctx.createLinearGradient(px, py, px, 0);
+        grad.addColorStop(0, 'rgba(255, 50, 50, 0.9)');
+        grad.addColorStop(0.5, 'rgba(255, 100, 50, 0.6)');
+        grad.addColorStop(1, 'rgba(255, 50, 50, 0.2)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(px - 3, 0, 6, py);
+
+        // Glow
+        const glowGrad = ctx.createLinearGradient(px, py, px, 0);
+        glowGrad.addColorStop(0, 'rgba(255, 100, 50, 0.3)');
+        glowGrad.addColorStop(1, 'rgba(255, 50, 50, 0)');
+        ctx.fillStyle = glowGrad;
+        ctx.fillRect(px - 10, 0, 20, py);
+
+        // Flicker
+        ctx.fillStyle = `rgba(255, 200, 150, ${0.1 + Math.random() * 0.15})`;
+        ctx.fillRect(px - 6, 0, 12, py);
+    }
+
+    function drawParticles() {
+        for (let i = particles.length - 1; i >= 0; i--) {
+            const p = particles[i];
+            p.x += p.vx;
+            p.y += p.vy;
+            p.life -= 0.02;
+            if (p.life <= 0) { particles.splice(i, 1); continue; }
+            ctx.globalAlpha = p.life;
+            ctx.fillStyle = p.color;
+            ctx.fillRect(p.x - p.size/2, p.y - p.size/2, p.size, p.size);
+            ctx.globalAlpha = 1;
+        }
+    }
+
+    function drawFloatingTexts() {
+        for (let i = floatingTexts.length - 1; i >= 0; i--) {
+            const ft = floatingTexts[i];
+            ft.y += ft.vy;
+            ft.life -= 0.015;
+            if (ft.life <= 0) { floatingTexts.splice(i, 1); continue; }
+            ctx.globalAlpha = ft.life;
+            ctx.fillStyle = ft.color;
+            ctx.font = 'bold 16px Courier New';
+            ctx.textAlign = 'center';
+            ctx.fillText(ft.text, ft.x, ft.y);
+            ctx.globalAlpha = 1;
+        }
+    }
+
+    function spawnExplosion(x, y, color) {
+        for (let i = 0; i < 15; i++) {
+            particles.push({
+                x, y,
+                vx: (Math.random() - 0.5) * 6,
+                vy: (Math.random() - 0.5) * 6,
+                life: 1,
+                size: Math.random() * 4 + 2,
+                color: color || ['#FFD700', '#FFA500', '#FF6347', '#DEB887'][Math.floor(Math.random()*4)]
+            });
+        }
+    }
+
+    function triggerScreenShake(intensity, duration) {
+        shakeIntensity = intensity;
+        shakeTimer = duration;
+    }
+
+    function drawHUD() {
+        // Score
+        ctx.fillStyle = '#FFD700';
+        ctx.font = 'bold 20px Courier New';
+        ctx.textAlign = 'left';
+        ctx.fillText(`PUNKTE: ${score}`, 15, 28);
+
+        // Level
+        ctx.textAlign = 'center';
+        ctx.fillText(`LEVEL ${level}`, W / 2, 28);
+
+        // Lives
+        ctx.textAlign = 'right';
+        let livesText = 'LEBEN: ';
+        for (let i = 0; i < lives; i++) livesText += '🚀 ';
+        ctx.fillText(livesText, W - 15, 28);
+
+        // Combo display
+        if (comboCount >= 2) {
+            ctx.fillStyle = comboCount >= 5 ? '#FF4444' : comboCount >= 3 ? '#FF8C00' : '#FFD700';
+            ctx.font = 'bold 18px Courier New';
+            ctx.textAlign = 'left';
+            ctx.fillText(`x${comboCount} COMBO`, 15, 52);
+        }
+
+        // Active power-up timer bar
+        if (activePowerUp) {
+            const barW = 200;
+            const barH = 8;
+            const barX = (W - barW) / 2;
+            const barY = 38;
+            const ratio = activePowerUp.timer / activePowerUp.duration;
+
+            // Background
+            ctx.fillStyle = 'rgba(0,0,0,0.5)';
+            ctx.fillRect(barX - 2, barY - 2, barW + 4, barH + 4);
+
+            // Fill
+            ctx.fillStyle = activePowerUp.color;
+            ctx.fillRect(barX, barY, barW * ratio, barH);
+
+            // Label
+            ctx.fillStyle = activePowerUp.color;
+            ctx.font = 'bold 12px Courier New';
+            ctx.textAlign = 'center';
+            ctx.fillText(activePowerUp.name, W / 2, barY + barH + 14);
+        }
+
+        // Shield indicator
+        if (shieldActive && (!activePowerUp || activePowerUp.type !== 'shield')) {
+            ctx.fillStyle = '#00FFFF';
+            ctx.font = 'bold 12px Courier New';
+            ctx.textAlign = 'right';
+            ctx.fillText('◈ SCHILD', W - 15, 52);
+        }
+
+        // Pause overlay
+        if (paused) {
+            ctx.fillStyle = 'rgba(0,0,0,0.5)';
+            ctx.fillRect(0, 0, W, H);
+            ctx.fillStyle = '#FFD700';
+            ctx.font = 'bold 48px Courier New';
+            ctx.textAlign = 'center';
+            ctx.fillText('PAUSE', W/2, H/2);
+            ctx.font = '18px Courier New';
+            ctx.fillText('P drücken zum Fortsetzen', W/2, H/2 + 40);
+        }
+    }
+
+    function drawLevelTransition() {
+        if (levelTransition <= 0) return;
+        const progress = 1 - (levelTransition / 1.5); // 0 -> 1
+        const scale = progress < 0.3 ? progress / 0.3 : progress > 0.7 ? (1 - progress) / 0.3 : 1;
+        const alpha = Math.min(1, scale * 1.5);
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = '#FFD700';
+        ctx.font = `bold ${48 * Math.min(1, scale + 0.5)}px Courier New`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`LEVEL ${nextLevel}`, W / 2, H / 2);
+        ctx.font = '18px Courier New';
+        ctx.fillStyle = '#FF9900';
+        ctx.fillText('Mach dich bereit!', W / 2, H / 2 + 40);
+        ctx.globalAlpha = 1;
+        ctx.restore();
+    }
+
+    // Game logic
+    function update(dt) {
+        if (paused || !gameRunning) return;
+
+        // Level transition countdown
+        if (levelTransition > 0) {
+            levelTransition -= dt;
+            if (levelTransition <= 0) {
+                level = nextLevel;
+                spawnMonkeys();
+            }
+            return; // freeze gameplay during transition
+        }
+
+        // Invincibility countdown
+        if (invincibleTimer > 0) invincibleTimer -= dt;
+
+        // Screen shake countdown
+        if (shakeTimer > 0) shakeTimer -= dt;
+
+        // Combo timer
+        if (comboTimer > 0) {
+            comboTimer -= dt;
+            if (comboTimer <= 0) comboCount = 0;
+        }
+
+        // Active power-up timer
+        if (activePowerUp) {
+            activePowerUp.timer -= dt;
+            if (activePowerUp.timer <= 0) {
+                if (activePowerUp.type === 'laser') {
+                    sound.laserStop();
+                    laserActive = false;
+                }
+                activePowerUp = null;
+            }
+        }
+
+        // Player movement
+        if (keys['ArrowLeft'] || keys['KeyA']) player.x -= player.speed;
+        if (keys['ArrowRight'] || keys['KeyD']) player.x += player.speed;
+        player.x = Math.max(25, Math.min(W - 25, player.x));
+
+        // Determine shoot cooldown based on power-ups
+        let currentCooldown = 0.25;
+        if (activePowerUp) {
+            if (activePowerUp.type === 'rapidfire') currentCooldown = 0.125;
+            if (activePowerUp.type === 'laser') currentCooldown = 0.35;
+        }
+
+        // Shooting
+        if (shootCooldown > 0) shootCooldown -= dt;
+        if (laserCooldown > 0) laserCooldown -= dt;
+
+        if (keys['Space'] && shootCooldown <= 0) {
+            if (laserActive) {
+                // Laser hitscan
+                if (laserCooldown <= 0) {
+                    sound.laserLoop();
+                    laserCooldown = currentCooldown;
+                    // Hit all monkeys in the laser column
+                    for (let i = monkeys.length - 1; i >= 0; i--) {
+                        const m = monkeys[i];
+                        if (!m.alive) continue;
+                        if (Math.abs(m.x - player.x) < 20) {
+                            m.alive = false;
+                            const points = [10, 20, 40];
+                            let earned = points[m.type];
+                            // Combo
+                            comboCount++;
+                            comboTimer = COMBO_WINDOW;
+                            if (comboCount >= 2) {
+                                earned *= comboCount;
+                                sound.combo(comboCount);
+                            }
+                            score += earned;
+                            spawnExplosion(m.x, m.y);
+                            spawnFloatingText(m.x, m.y - 10, `+${earned}`, comboCount >= 2 ? '#FF8C00' : '#FFD700');
+                            spawnPowerUpDrop(m.x, m.y);
+                            sound.hit();
+                        }
+                    }
+                }
+                shootCooldown = 0.05; // small delay so laser check runs periodically
+            } else {
+                // Normal / spread / big banana shooting
+                const isBig = activePowerUp && activePowerUp.type === 'bigbanana';
+                const isSpread = activePowerUp && activePowerUp.type === 'spread';
+
+                if (isSpread) {
+                    bananas.push({ x: player.x, y: player.y - 20, speed: 8, vx: 0, rotation: 0, big: false, pierce: false });
+                    bananas.push({ x: player.x - 8, y: player.y - 18, speed: 8, vx: -1.5, rotation: 0, big: false, pierce: false });
+                    bananas.push({ x: player.x + 8, y: player.y - 18, speed: 8, vx: 1.5, rotation: 0, big: false, pierce: false });
+                } else {
+                    bananas.push({
+                        x: player.x, y: player.y - 20,
+                        speed: 8, vx: 0, rotation: 0,
+                        big: isBig, pierce: isBig
+                    });
+                }
+                sound.shoot();
+                shootCooldown = currentCooldown;
+            }
+        } else if (!keys['Space'] && laserActive) {
+            sound.laserStop();
+        }
+
+        // Banana movement (reverse iteration for safe splice)
+        for (let i = bananas.length - 1; i >= 0; i--) {
+            const b = bananas[i];
+            b.y -= b.speed;
+            b.x += (b.vx || 0);
+            if (b.y < -20 || b.x < -20 || b.x > W + 20) bananas.splice(i, 1);
+        }
+
+        // Monkey movement
+        monkeyMoveTimer += dt;
+        if (monkeyMoveTimer >= monkeyStepInterval) {
+            monkeyMoveTimer = 0;
+            let hitEdge = false;
+            const alive = monkeys.filter(m => m.alive);
+
+            alive.forEach(m => {
+                m.x += monkeyDir * monkeySpeed;
+                if (m.x <= 20 || m.x >= W - 20) hitEdge = true;
+            });
+
+            if (hitEdge) {
+                monkeyDir *= -1;
+                alive.forEach(m => {
+                    m.x += monkeyDir * monkeySpeed;
+                    m.y += 15;
+                });
+            }
+
+            monkeyTickIndex = (monkeyTickIndex + 1) % 4;
+            sound.moveTick(monkeyTickIndex);
+
+            const ratio = alive.length / monkeys.length;
+            const baseInterval = level <= 3 ? 0.7 - level * 0.03 : 0.6 - level * 0.04;
+            monkeyStepInterval = Math.max(0.05, baseInterval * ratio);
+        }
+
+        // Coconut dropping - smoother difficulty curve
+        const coconutChance = level <= 3
+            ? 0.005 + level * 0.002
+            : 0.01 + level * 0.003;
+        if (Math.random() < coconutChance) {
+            const alive = monkeys.filter(m => m.alive);
+            if (alive.length > 0) {
+                const shooter = alive[Math.floor(Math.random() * alive.length)];
+                const coconutSpeed = level <= 3
+                    ? 2 + level * 0.3
+                    : 3 + level * 0.5;
+                coconuts.push({
+                    x: shooter.x,
+                    y: shooter.y + 16,
+                    speed: coconutSpeed,
+                    rotation: 0
+                });
+            }
+        }
+
+        // Coconut movement (reverse iteration)
+        for (let i = coconuts.length - 1; i >= 0; i--) {
+            coconuts[i].y += coconuts[i].speed;
+            if (coconuts[i].y > H + 20) coconuts.splice(i, 1);
+        }
+
+        // Power-up movement (reverse iteration)
+        for (let i = powerUps.length - 1; i >= 0; i--) {
+            powerUps[i].y += powerUps[i].speed;
+            if (powerUps[i].y > H + 20) powerUps.splice(i, 1);
+        }
+
+        // Collision: banana -> monkey (reverse iteration)
+        for (let bi = bananas.length - 1; bi >= 0; bi--) {
+            const b = bananas[bi];
+            if (!b) continue;
+            let bananaHit = false;
+            const hitboxSize = b.big ? 28 : 18;
+            for (let mi = monkeys.length - 1; mi >= 0; mi--) {
+                const m = monkeys[mi];
+                if (!m.alive) continue;
+                if (Math.abs(b.x - m.x) < hitboxSize && Math.abs(b.y - m.y) < hitboxSize) {
+                    m.alive = false;
+                    const points = [10, 20, 40];
+                    let earned = points[m.type];
+
+                    // Combo
+                    comboCount++;
+                    comboTimer = COMBO_WINDOW;
+                    if (comboCount >= 2) {
+                        earned *= comboCount;
+                        sound.combo(comboCount);
+                    }
+
+                    score += earned;
+                    spawnExplosion(m.x, m.y);
+                    spawnFloatingText(m.x, m.y - 10, `+${earned}`, comboCount >= 2 ? '#FF8C00' : '#FFD700');
+                    spawnPowerUpDrop(m.x, m.y);
+                    sound.hit();
+
+                    if (b.pierce) {
+                        b.pierce = false; // can pierce one extra
+                    } else {
+                        bananaHit = true;
+                    }
+                    break; // one hit per frame per banana (unless pierce)
+                }
+            }
+            if (bananaHit) bananas.splice(bi, 1);
+        }
+
+        // Collision: coconut -> player (reverse iteration)
+        for (let ci = coconuts.length - 1; ci >= 0; ci--) {
+            const c = coconuts[ci];
+            if (Math.abs(c.x - player.x) < 20 && Math.abs(c.y - player.y) < 18) {
+                coconuts.splice(ci, 1);
+
+                if (invincibleTimer > 0) continue; // immune
+
+                if (shieldActive) {
+                    // Shield absorbs hit
+                    shieldActive = false;
+                    sound.shieldBlock();
+                    spawnExplosion(player.x, player.y, '#00FFFF');
+                    spawnFloatingText(player.x, player.y - 20, 'SCHILD!', '#00FFFF');
+                    continue;
+                }
+
+                lives--;
+                spawnExplosion(player.x, player.y, '#ff4444');
+                sound.playerHit();
+                invincibleTimer = 2.0;
+                triggerScreenShake(4, 0.3);
+                comboCount = 0; // reset combo on hit
+
+                if (lives <= 0) {
+                    gameRunning = false;
+                    sound.gameOver();
+                    sound.laserStop();
+                    showGameOver(false);
+                }
+            }
+        }
+
+        // Collision: power-up -> player (reverse iteration)
+        for (let pi = powerUps.length - 1; pi >= 0; pi--) {
+            const p = powerUps[pi];
+            if (Math.abs(p.x - player.x) < 24 && Math.abs(p.y - player.y) < 24) {
+                const def = POWER_UP_TYPES.find(d => d.type === p.type);
+                activatePower(def);
+                sound.powerUp();
+                spawnFloatingText(p.x, p.y - 15, p.name, p.color);
+                powerUps.splice(pi, 1);
+            }
+        }
+
+        // Monkey reaches bottom
+        for (let i = 0; i < monkeys.length; i++) {
+            const m = monkeys[i];
+            if (m.alive && m.y >= H - 60) {
+                gameRunning = false;
+                sound.gameOver();
+                sound.laserStop();
+                showGameOver(false);
+                break;
+            }
+        }
+
+        // All monkeys defeated -> level transition
+        if (monkeys.every(m => !m.alive) && levelTransition <= 0) {
+            nextLevel = level + 1;
+            bananas.length = 0;
+            coconuts.length = 0;
+            sound.levelUp();
+            levelTransition = 1.5;
+            if (nextLevel % 3 === 0 && lives < 5) lives++;
+        }
+    }
+
+    function draw() {
+        ctx.save();
+
+        // Screen shake offset
+        if (shakeTimer > 0) {
+            const sx = (Math.random() - 0.5) * shakeIntensity * 2;
+            const sy = (Math.random() - 0.5) * shakeIntensity * 2;
+            ctx.translate(sx, sy);
+        }
+
+        ctx.fillStyle = '#0a0a2e';
+        ctx.fillRect(-10, -10, W + 20, H + 20);
+
+        drawStars();
+        monkeys.forEach(drawMonkey);
+        bananas.forEach(drawBanana);
+        coconuts.forEach(drawCoconut);
+        powerUps.forEach(drawPowerUp);
+        drawLaser();
+        drawPlayer();
+        drawParticles();
+        drawFloatingTexts();
+        drawHUD();
+        drawLevelTransition();
+
+        ctx.restore();
+    }
+
+    let lastTime = 0;
+    function gameLoop(timestamp) {
+        const dt = Math.min((timestamp - lastTime) / 1000, 0.05);
+        lastTime = timestamp;
+        update(dt);
+        draw();
+        requestAnimationFrame(gameLoop);
+    }
+
+    function showGameOver(won) {
+        sound.stopMusic();
+        const screen = document.getElementById('gameOverScreen');
+        document.getElementById('endTitle').textContent = won ? 'GEWONNEN!' : 'GAME OVER';
+        document.getElementById('finalScore').textContent = `Punkte: ${score}`;
+        document.getElementById('endMessage').textContent = won
+            ? 'Du hast alle Affen besiegt!'
+            : 'Die Affen haben gewonnen!';
+        screen.style.display = 'flex';
+    }
+
+    // Controls
+    document.addEventListener('keydown', e => {
+        keys[e.code] = true;
+        if (e.code === 'KeyP' && gameRunning) paused = !paused;
+        if (e.code === 'KeyM') {
+            if (sound.musicPlaying) { sound.stopMusic(); } else { sound.startMusic(); }
+        }
+        if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+            e.preventDefault();
+        }
+    });
+    document.addEventListener('keyup', e => keys[e.code] = false);
+
+    // Start/Restart
+    document.getElementById('startBtn').addEventListener('click', () => {
+        sound.init();
+        document.getElementById('startScreen').style.display = 'none';
+        initGame();
+        sound.startMusic();
+        requestAnimationFrame(gameLoop);
+    });
+
+    document.getElementById('restartBtn').addEventListener('click', () => {
+        document.getElementById('gameOverScreen').style.display = 'none';
+        sound.stopMusic();
+        sound.laserStop();
+        initGame();
+        setTimeout(() => sound.startMusic(), 300);
+    });
+    </script>
+</body>
+</html>
